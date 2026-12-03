@@ -1,1 +1,210 @@
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/apk.yml
+      - index.html
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install Android platform + tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+
+      - name: Install ImageMagick
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick > /dev/null
+
+      - name: Generate Android project
+        run: |
+          set -e
+          mkdir -p android/app/src/main/java/com/mibatalla/app
+          mkdir -p android/app/src/main/res/values
+          mkdir -p android/app/src/main/res/mipmap-mdpi android/app/src/main/res/mipmap-hdpi android/app/src/main/res/mipmap-xhdpi android/app/src/main/res/mipmap-xxhdpi android/app/src/main/res/mipmap-xxxhdpi
+          mkdir -p android/app/src/main/assets
+          cp index.html android/app/src/main/assets/index.html
+          # Icono: si el repo tiene icon-512.png lo uso, si no creo uno con degradado.
+          if [ -f icon-512.png ]; then cp icon-512.png /tmp/ic.png; else convert -size 512x512 gradient:#7C3AED-#FF3B30 /tmp/ic.png; fi
+          for spec in "mdpi:48" "hdpi:72" "xhdpi:96" "xxhdpi:144" "xxxhdpi:192"; do
+            d="${spec%%:*}"; s="${spec##*:}"
+            convert /tmp/ic.png -resize "${s}x${s}" "android/app/src/main/res/mipmap-${d}/ic_launcher.png" 2>/dev/null || cp /tmp/ic.png "android/app/src/main/res/mipmap-${d}/ic_launcher.png"
+          done
+          cat > android/settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+          rootProject.name = "BattleRoyale"
+          include ':app'
+          EOF
+          cat > android/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+          cat > android/gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2048m
+          android.useAndroidX=true
+          EOF
+          cat > android/app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+            namespace 'com.mibatalla.app'
+            compileSdk 34
+            defaultConfig { applicationId 'com.mibatalla.app'; minSdk 24; targetSdk 34; versionCode 1; versionName '1.0' }
+            buildTypes { release { minifyEnabled false } }
+            compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+          }
+          // Sin kotlin-stdlib-jdk7/jdk8 viejos: en Kotlin 1.8 esas clases ya
+          // vienen en kotlin-stdlib y los jars viejos duplican clases.
+          configurations.all {
+            exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk7'
+            exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk8'
+          }
+          dependencies { implementation 'androidx.appcompat:appcompat:1.7.0'; implementation 'androidx.core:core:1.13.1' }
+          EOF
+          cat > android/app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET" />
+            <application android:allowBackup="true" android:icon="@mipmap/ic_launcher" android:label="Battle Royale" android:theme="@style/Theme.AppCompat.Light.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN" />
+                  <category android:name="android.intent.category.LAUNCHER" />
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > android/app/src/main/res/values/strings.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources><string name="app_name">Battle Royale</string></resources>
+          EOF
+          cat > android/app/src/main/res/values/themes.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources><style name="Theme.AppCompat.Light.NoActionBar" parent="Theme.AppCompat.Light.NoActionBar"><item name="android:windowBackground">#000000</item></style></resources>
+          EOF
+          ls android/app/src/main/assets
+
+      - name: Write bridge.js (Capacitor falso para index.html)
+        run: |
+          cat > android/app/src/main/assets/bridge.js <<'EOF'
+          (function () {
+            window.Capacitor = {
+              isNativePlatform: function () { return true; },
+              getPlatform: function () { return 'android'; },
+              convertFileSrc: function (u) { return u; },
+              Plugins: {}
+            };
+            function call(name, arg) {
+              try {
+                var raw = (arg === undefined) ? window.AndroidGame[name]() : window.AndroidGame[name](typeof arg === 'string' ? arg : JSON.stringify(arg));
+                return Promise.resolve(raw ? JSON.parse(raw) : {});
+              } catch (e) { return Promise.reject(e); }
+            }
+            window.Capacitor.Plugins.Game = {
+              setKeepScreen: function (o) { return call('setKeepScreen', o); }
+            };
+          })();
+          EOF
+          node --check android/app/src/main/assets/bridge.js && echo "bridge.js OK"
+
+      - name: Write MainActivity.java (WebView + juego 3D)
+        run: |
+          cat > android/app/src/main/java/com/mibatalla/app/MainActivity.java <<'EOF'
+          package com.mibatalla.app;
+
+          import android.app.Activity;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import org.json.JSONObject;
+          import java.io.BufferedReader;
+          import java.io.InputStream;
+          import java.io.InputStreamReader;
+
+          public class MainActivity extends Activity {
+            private WebView webView;
+            @Override protected void onCreate(Bundle savedInstanceState) {
+              super.onCreate(savedInstanceState);
+              webView = new WebView(this);
+              setContentView(webView);
+              WebSettings s = webView.getSettings();
+              s.setJavaScriptEnabled(true);
+              s.setDomStorageEnabled(true);
+              s.setAllowFileAccess(true);
+              s.setAllowContentAccess(true);
+              s.setMediaPlaybackRequiresUserGesture(false);
+              webView.setWebViewClient(new WebViewClient());
+              webView.addJavascriptInterface(new GameBridge(), "AndroidGame");
+              loadApp();
+            }
+
+            private void loadApp() {
+              try {
+                InputStream in = getAssets().open("index.html");
+                BufferedReader r = new BufferedReader(new InputStreamReader(in, "UTF-8"));
+                StringBuilder html = new StringBuilder();
+                String line;
+                while ((line = r.readLine()) != null) html.append(line).append("\n");
+                r.close();
+                String bridge = "";
+                try {
+                  InputStream bi = getAssets().open("bridge.js");
+                  BufferedReader br = new BufferedReader(new InputStreamReader(bi, "UTF-8"));
+                  StringBuilder b = new StringBuilder();
+                  String l;
+                  while ((l = br.readLine()) != null) b.append(l).append("\n");
+                  br.close();
+                  bridge = b.toString();
+                } catch (Exception e) {}
+                String full = html.toString().replace("</head>", "<script>" + bridge + "</script></head>");
+                webView.loadDataWithBaseURL("file:///android_asset/", full, "text/html", "UTF-8", null);
+              } catch (Exception e) {}
+            }
+
+
+            public class GameBridge {
+              // Mantener la pantalla encendida mientras se juega.
+              @JavascriptInterface public String setKeepScreen(String json) {
+                try {
+                  JSONObject o = new JSONObject(json);
+                  final boolean on = o.optBoolean("on", false);
+                  runOnUiThread(new Runnable() { @Override public void run() {
+                    try {
+                      if (on) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                      else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    } catch (Exception e) {}
+                  }});
+                } catch (Exception e) {}
+                return "{}";
+              }
+            }
+          }
+          EOF
+          echo "MainActivity.java written"
+
+      - name: Build APK
+        run: |
+          cd android
+          curl -sL -o gradle-8.7-bin.zip https://services.gradle.org/distributions/gradle-8.7-bin.zip
+          unzip -q gradle-8.7-bin.zip
+          ./gradle-8.7/bin/gradle :app:assembleDebug --no-daemon -q
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: batalla-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
