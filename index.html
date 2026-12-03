@@ -34,6 +34,8 @@ body{background:#0b0f14;color:#fff;font-family:system-ui,-apple-system,"Segoe UI
 #dashBtn{right:36px;bottom:calc(env(safe-area-inset-bottom,0px) + 126px);width:58px;height:58px;font-size:13px}
 #healBtn{right:106px;bottom:calc(env(safe-area-inset-bottom,0px) + 118px);width:58px;height:58px;font-size:13px}
 #carBtn{right:22px;bottom:calc(env(safe-area-inset-bottom,0px) + 210px);width:110px;height:44px;border-radius:999px;font-size:14px;background:rgba(255,197,49,.75);color:#000;border-color:#000}
+#aimBtn{left:28px;bottom:calc(env(safe-area-inset-bottom,0px) + 172px);width:66px;height:66px;font-size:12px}
+#aimBtn.on{background:rgba(255,197,49,.85);color:#000;border-color:#000}
 #toast{position:fixed;left:50%;bottom:38%;transform:translateX(-50%);background:rgba(255,255,255,.94);color:#000;padding:10px 18px;border-radius:999px;font-size:15px;font-weight:600;z-index:30;opacity:0;transition:opacity .25s;pointer-events:none;max-width:88vw;text-align:center}
 .ov{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:rgba(5,8,12,.82);text-align:center;padding:20px;z-index:10}
 .ov h2{font-size:40px;font-weight:800}
@@ -64,6 +66,7 @@ button.play:active{transform:scale(.96)}
 <button class="btn" id="jumpBtn">⬆</button>
 <button class="btn" id="dashBtn">💨<br>Dash</button>
 <button class="btn" id="healBtn">💊<br>Curar</button>
+<button class="btn" id="aimBtn">🎯<br>Apuntar</button>
 <button class="btn hidden" id="carBtn">🚗 Manejar</button>
 <div id="toast"></div>
 <div class="ov" id="loading"><h2>🏆 Battle Royale 3D</h2><p id="loadTxt">Cargando el mapa…</p></div>
@@ -72,7 +75,7 @@ button.play:active{transform:scale(.96)}
   <p>Cae en el mapa, agarra armas y botiquines,<br>sobrevive a la zona y sé el último en pie.<br>Los enemigos son bots. ¡Tú puedes!</p>
   <div class="big" id="menuWins">🏆 Victorias: 0</div>
   <button class="play" id="startBtn">▶ Jugar</button>
-  <p style="font-size:14px">Mueve con el joystick · Arrastra a la derecha para mirar<br>FUEGO para disparar · 💨 Dash · 💊 Curar</p>
+  <p style="font-size:14px">Joystick para moverte (empújalo fuerte para correr) · Arrastra a la derecha para mirar<br>🎯 Apuntar para acercar la mira · FUEGO para disparar (con auto-apuntado) · 💨 Dash · 💊 Curar</p>
 </div>
 <div class="ov hidden" id="over">
   <h2 id="overTitle">🏆 ¡Victoria!</h2>
@@ -128,6 +131,7 @@ const ZONE_PHASES=[
   {wait:12,shrink:8,toR:7,dmg:16},
 ];
 let elapsed=0,zoneWarned=false;
+let aiming=false,aimBlend=0;
 /* ---------- Three.js ---------- */
 let scene,camera,renderer,playerMesh,zoneMesh,zoneRing;
 let camYaw=0,camPitch=0.32;
@@ -142,12 +146,42 @@ function makeCharacter(color){
   const body=box(.62,1.0,.36,color);body.position.y=.95;g.add(body);
   const head=new THREE.Mesh(new THREE.SphereGeometry(.30,10,8),mat(0xf2c89b));head.position.y=1.72;g.add(head);
   const helm=new THREE.Mesh(new THREE.SphereGeometry(.32,10,8),mat(color));helm.position.y=1.80;helm.scale.set(1,.7,1);g.add(helm);
-  const legL=box(.22,.5,.24,0x222831);legL.position.set(-.16,.25,0);g.add(legL);
-  const legR=box(.22,.5,.24,0x222831);legR.position.set(.16,.25,0);g.add(legR);
+  function leg(x){
+    const pivot=new THREE.Group();pivot.position.set(x,.5,0);
+    const m=box(.22,.5,.24,0x222831);m.position.y=-.25;pivot.add(m);
+    g.add(pivot);return pivot;
+  }
+  const legL=leg(-.16),legR=leg(.16);
   const gun=box(.10,.12,.85,0x1a1a1a);gun.position.set(.28,1.15,.45);g.add(gun);
   const arm=box(.18,.18,.5,color);arm.position.set(.28,1.25,.3);g.add(arm);
-  g.userData={body,head};
+  g.userData={body,head,legL,legR,gun,arm,walkPhase:Math.random()*6};
   return g;
+}
+/* Animación de caminar/correr: piernas, brazos y cuerpo se mueven */
+function animateChar(mesh,spdN,dt){
+  const u=mesh.userData;
+  if(!u||!u.legL)return;
+  if(spdN>0.05){
+    u.walkPhase+=dt*(5+spdN*7);
+    const s=Math.sin(u.walkPhase);
+    u.legL.rotation.x=s*.75;
+    u.legR.rotation.x=-s*.75;
+    u.body.position.y=.95+Math.abs(Math.cos(u.walkPhase))*.07;
+    u.body.rotation.x=spdN*.12;
+    u.arm.rotation.x=-s*.35;
+  }else{
+    u.legL.rotation.x*=.8;
+    u.legR.rotation.x*=.8;
+    u.body.position.y=.95+Math.sin(Date.now()/600)*.015;
+    u.body.rotation.x*=.8;
+    u.arm.rotation.x*=.8;
+  }
+}
+function lerpAngle(a,b,t){
+  let d=b-a;
+  while(d>Math.PI)d-=Math.PI*2;
+  while(d<-Math.PI)d+=Math.PI*2;
+  return a+d*t;
 }
 function makeCar(color){
   const g=new THREE.Group();
@@ -347,6 +381,25 @@ function addTracer(a,b,color){
   scene.add(line);
   tracers.push({line,life:.07});
 }
+/* Auto-apuntado: el bot más cercano dentro del cono de mira */
+function findAimAssist(){
+  const dir=new THREE.Vector3();
+  camera.getWorldDirection(dir);
+  let best=null,bestScore=1e9;
+  for(const b of bots){
+    if(!b.alive)continue;
+    const to=b.pos.clone();to.y=1.2;
+    to.sub(camera.position);
+    const dist=to.length();
+    if(dist>55)continue;
+    to.normalize();
+    const dot=to.dot(dir);
+    if(dot<0.98)continue;
+    const score=dist*(1.2-dot);
+    if(score<bestScore){bestScore=score;best=b}
+  }
+  return best;
+}
 function shootPlayer(){
   if(state!=='playing'||!player.alive||player.driving)return;
   if(player.reloadT>0||player.fireCD>0)return;
@@ -356,6 +409,12 @@ function shootPlayer(){
   sShot();
   const dir=new THREE.Vector3();
   camera.getWorldDirection(dir);
+  // auto-apuntado: si hay un bot cerca de la mira, el disparo se va a su pecho
+  const assist=findAimAssist();
+  if(assist){
+    const chest=assist.pos.clone();chest.y=1.2;
+    dir.copy(chest).sub(camera.position).normalize();
+  }
   raycaster.set(camera.position,dir);
   raycaster.far=90;
   const targets=[];
@@ -470,7 +529,9 @@ function updateBots(dt){
     b.pos.z+=mvz*spd*dt;
     collide(b.pos,.7);
     b.mesh.position.copy(b.pos);
-    b.mesh.rotation.y=b.yaw;
+    // giro suave + animación de caminar/correr
+    b.mesh.rotation.y=lerpAngle(b.mesh.rotation.y,b.yaw,Math.min(1,dt*8));
+    animateChar(b.mesh,spd>0?spd/6:0,dt);
   }
 }
 /* ---------- Zona ---------- */
@@ -597,8 +658,10 @@ function updatePlayer(dt){
   let mx=fwd.x*(-joy.y)+right.x*joy.x;
   let mz=fwd.z*(-joy.y)+right.z*joy.x;
   const ml=Math.hypot(mx,mz);
+  const mag=Math.min(1,ml);
   if(ml>1){mx/=ml;mz/=ml}
-  let spd=8;
+  // movilidad: más rápido, y apuntando caminas más lento
+  let spd=aiming?5.5:10;
   if(player.dashT>0){player.dashT-=dt;spd=19}
   player.pos.x+=mx*spd*dt;
   player.pos.z+=mz*spd*dt;
@@ -610,12 +673,27 @@ function updatePlayer(dt){
     if(player.pos.y<=0){player.pos.y=0;player.vy=0;player.grounded=true}
   }
   playerMesh.position.copy(player.pos);
-  playerMesh.rotation.y=camYaw;
-  const camDist=9,camH=4.6;
+  // giro suave del cuerpo hacia donde mira la cámara
+  playerMesh.rotation.y=lerpAngle(playerMesh.rotation.y,camYaw,Math.min(1,dt*12));
+  // animación de caminar/correr (piernas, brazos, cuerpo)
+  animateChar(playerMesh,player.dashT>0?1:mag,dt);
+  // auto-apuntado: al apuntar, la mira se acerca sola al enemigo
+  if(aiming){
+    const t=findAimAssist();
+    if(t){
+      const dx=t.pos.x-player.pos.x,dz=t.pos.z-player.pos.z;
+      camYaw=lerpAngle(camYaw,Math.atan2(dx,dz),Math.min(1,dt*2.5));
+    }
+  }
+  // cámara: apuntar = más cerca, más baja y con zoom
+  aimBlend+=((aiming?1:0)-aimBlend)*Math.min(1,dt*8);
+  const camDist=9-4.5*aimBlend,camH=4.6-2.4*aimBlend;
   const cx=player.pos.x-Math.sin(camYaw)*camDist;
   const cz=player.pos.z-Math.cos(camYaw)*camDist;
   camera.position.set(cx,camH,cz);
-  camera.lookAt(player.pos.x+Math.sin(camYaw)*8,1.4,player.pos.z+Math.cos(camYaw)*8);
+  camera.lookAt(player.pos.x+Math.sin(camYaw)*8,1.4+0.4*aimBlend,player.pos.z+Math.cos(camYaw)*8);
+  camera.fov=65-20*aimBlend+(player.dashT>0?6:0);
+  camera.updateProjectionMatrix();
 }
 /* ---------- Controles táctiles ---------- */
 const joyEl=$('#joy'),stickEl=$('#stick');
@@ -690,6 +768,15 @@ $('#dashBtn').addEventListener('touchstart',e=>{e.preventDefault();doDash()},{pa
 $('#dashBtn').addEventListener('click',doDash);
 $('#healBtn').addEventListener('touchstart',e=>{e.preventDefault();doHeal()},{passive:false});
 $('#healBtn').addEventListener('click',doHeal);
+function toggleAim(){
+  if(state!=='playing'||player.driving)return;
+  aiming=!aiming;
+  $('#aimBtn').classList.toggle('on',aiming);
+  $('#cross').style.fontSize=aiming?'30px':'22px';
+  if(aiming)beep(700,900,.08,'sine',.08);
+}
+$('#aimBtn').addEventListener('touchstart',e=>{e.preventDefault();toggleAim()},{passive:false});
+$('#aimBtn').addEventListener('click',toggleAim);
 $('#carBtn').addEventListener('touchstart',e=>{e.preventDefault();toggleCar()},{passive:false});
 $('#carBtn').addEventListener('click',toggleCar);
 function toggleCar(){
